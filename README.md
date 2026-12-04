@@ -40,6 +40,16 @@ The adapter annualizes daily arithmetic mean returns and sample covariance by 25
 
 The `estimates` records preserve Universal's holdings field names. The optimizer can join them by ticker and copy `forecast_return`, `capm_return`, and `beta` into its `weights` rows for Detailed Holdings. The optimizer assigns signed weights subject to the portfolio constraints. The team market-data adapter still needs to provide the documented JSON fields.
 
+## Mean–variance optimization
+
+`universal_streamlit/models/optimization.py` is the adapter the connected AI calls for portfolio weights. It uses Lecture 5's mean–variance utility from slides 14/33 and 25/33: expected portfolio return minus one-half of client risk aversion times portfolio variance. It takes equity forecasts, bond YTMs and the joint covariance matrix, and adds a cash position.
+
+The solver rebuilds the annual return floor from the latest successful required-return result, SPY forecast and enabled desired return. It enforces VaR and expected shortfall limits under a normal return approximation, with mean scaled by the selected fraction of 252 trading days and volatility scaled by its square root. It returns infeasible when the constraints cannot be met, rather than lowering the target or raising risk limits.
+
+Weights refer to investable wealth after the reserve. When shorts are enabled, the model segregates short-sale proceeds and requires additional cash collateral equal to 100% of short notional. Long purchases plus additional collateral are capped by investable wealth. Cash is modeled at the workspace risk-free rate, including restricted balances. Trading and short-borrow fees are excluded.
+
+Install the dependencies in `universal_streamlit/requirements.txt`. For team integration, copy the adapter to the same location in Universal, add SciPy to the team's requirements, and keep the existing `optimization` tool registration.
+
 ## Benchmark comparison
 
 `universal_streamlit/models/benchmark.py` compares the AI portfolio manager's optimized portfolio with the SPY expected return from `return_risk.benchmark_expected_return`. Both rates are annual nominal decimals in the client's base currency. The comparison reports the two rates and the portfolio's expected-return gap versus SPY. A gap of `0.015` means the portfolio's expected return is 1.5 percentage points higher.
