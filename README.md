@@ -14,10 +14,10 @@ For Streamlit, `run(payload)` reads `client.base_currency`, `market.reviewed_tic
   "currency": "USD",
   "risk_free_currency": "USD",
   "asset_classes": {"AAPL": "Equity", "IEF": "Bond"},
-  "bond_ytm": {"IEF": 0.042, "AGG": 0.044},
+  "bond_ytm": {"IEF": 0.042},
   "adjusted_close": [
-    {"date": "2026-11-02", "AAPL": 100.00, "^GSPC": 6000.00, "SPY": 600.00, "IEF": 94.00, "AGG": 100.00},
-    {"date": "2026-11-03", "AAPL": 101.40, "^GSPC": 6040.00, "SPY": 604.10, "IEF": 94.20, "AGG": 100.10}
+    {"date": "2026-11-02", "AAPL": 100.00, "^GSPC": 6000.00, "SPY": 600.00, "IEF": 94.00},
+    {"date": "2026-11-03", "AAPL": 101.40, "^GSPC": 6040.00, "SPY": 604.10, "IEF": 94.20}
   ],
   "risk_free_rates": [
     {"date": "2026-11-02", "rate": 0.042},
@@ -42,8 +42,8 @@ The `estimates` records preserve Universal's holdings field names. The optimizer
 
 ## Benchmark comparison
 
-`universal_streamlit/models/benchmark.py` powers Universal's Calculate benchmark comparison action. It reads the optimizer's signed weights and compares the portfolio with 100% SPY and a fixed 60% SPY / 40% AGG benchmark. Include AGG adjusted prices and `bond_ytm.AGG` in market data even when AGG is outside the reviewed universe. AGG is a comparison proxy and enters the optimizer only if selected.
+`universal_streamlit/models/benchmark.py` compares the AI portfolio manager's optimized portfolio with the SPY expected return from `return_risk.benchmark_expected_return`. Both rates are annual nominal decimals in the client's base currency. The comparison reports the two rates and the portfolio's expected-return gap versus SPY. A gap of `0.015` means the portfolio's expected return is 1.5 percentage points higher.
 
-The comparison reports annual expected return, annualized volatility, and the expected-return gap versus SPY. Expected returns reuse the portfolio forecasts and the two benchmark assumptions. Volatility uses daily returns over one sample ending no later than the forecast cutoff, with static weights and cash modeled at zero daily volatility. The cash return uses its supplied forecast or the workspace risk-free assumption. Results exclude trading costs and short-borrow fees, and are a model comparison rather than a historical account backtest.
+If the optimizer supplies a numeric `expected_return`, the adapter uses it. Otherwise it uses the optimizer's signed weights and the asset forecasts. Cash earns its supplied forecast or the workspace risk-free rate. The comparison uses estimates rather than realized performance.
 
 [Universal integration contracts](https://github.com/ryan15359350604-hue/AI-Portfolio-Manager/blob/main/universal_streamlit/MODEL_CONTRACTS.md)
