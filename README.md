@@ -1,59 +1,41 @@
 # Universal portfolio return forecasts
 
-`universal_streamlit/models/return_risk.py` is an equity forecasting adapter for the Universal Streamlit app. It reads the workspace supplied to `run(payload)` and returns JSON-compatible equity forecasts, SPY's expected return, CAPM estimates, and an annualized sample covariance matrix. It uses Python's standard library (Python 3.10 or later).
+The equity forecasting adapter in `universal_streamlit/models/return_risk.py` follows the input shapes and daily CAPM calculation in [Ryan's PROJECT.ipynb](https://github.com/ryan15359350604-hue/AI-Portfolio-Manager/blob/14d8d798f928aee006865325dbf1fc9213d2581c/PROJECT.ipynb). It uses pandas and NumPy, which Universal already lists as dependencies.
 
-## Market data input
+## Inputs
 
-The adapter reads `payload["client"]["base_currency"]`, `payload["market"]["reviewed_tickers"]`, and `payload["market"]["risk_free_rate"]` (annual decimal). The market-data adapter supplies the following result at `payload["results"]["market_data"]`:
+`forecast_equities(assets, benchmark, rf, spy)` accepts the notebook's date-indexed inputs: a wide DataFrame of daily adjusted closes with ticker columns, a one-column `^GSPC` price DataFrame or Series, and a Series of annual risk-free rates as decimals. The adapter also takes a separate SPY adjusted-close Series for Universal's portfolio return threshold.
 
-```json
-{
-  "status": "ok",
-  "asset_classes": {"AAPL": "Equity", "MSFT": "Equity"},
-  "return_history": {
-    "frequency": "monthly",
-    "currency": "CAD",
-    "observations": [
-      {"month": "2026-10", "returns": {"SPY": 0.015, "AAPL": 0.023, "MSFT": -0.008}},
-      {"month": "2026-11", "returns": {"SPY": -0.004, "AAPL": 0.012, "MSFT": 0.031}}
-    ]
-  }
-}
-```
-
-The sample shows two rows. Supply at least 60 consecutive completed months, one row per calendar month, with SPY and every reviewed ticker present in each of the latest 60 rows. Express total returns as decimals, including dividends and splits through a total-return series, and convert to the client's base currency before passing them in. For an unhedged foreign asset, compound the local total return with the change in base-currency units per unit of foreign currency: `(1 + local_return) * (1 + fx_return) - 1`.
-
-The adapter currently accepts equity selections. A mixed equity-bond portfolio requires a separate bond forecast model and a combined handoff to the optimizer.
-
-## Forecast output
-
-Illustrative output for a successful single-equity run:
+For Streamlit, `run(payload)` reads `client.base_currency`, `market.reviewed_tickers`, and `results.market_data`. The proposed JSON encoding of the notebook's pandas inputs is:
 
 ```json
 {
   "status": "ok",
-  "return_basis": "annual_nominal_base_currency",
-  "forecast_method": "60-month rolling mean, annualized arithmetically",
-  "currency": "CAD",
-  "as_of_month": "2026-11",
-  "benchmark_ticker": "SPY",
-  "benchmark_expected_return": 0.08,
-  "estimates": [
-    {
-      "ticker": "AAPL",
-      "asset_class": "Equity",
-      "forecast_return": 0.10,
-      "capm_return": 0.09,
-      "beta": 1.20,
-      "expected_alpha": 0.01
-    }
+  "currency": "USD",
+  "risk_free_currency": "USD",
+  "asset_classes": {"AAPL": "Equity"},
+  "adjusted_close": [
+    {"date": "2026-11-02", "AAPL": 100.00, "^GSPC": 6000.00, "SPY": 600.00},
+    {"date": "2026-11-03", "AAPL": 101.40, "^GSPC": 6040.00, "SPY": 604.10}
   ],
-  "annual_covariance": {"tickers": ["AAPL"], "values": [[0.04]]}
+  "risk_free_rates": [
+    {"date": "2026-11-02", "rate": 0.042},
+    {"date": "2026-11-03", "rate": 0.041}
+  ]
 }
 ```
 
-Forecasts use 12 times the mean monthly total return over the last 60 months. Beta is the slope of the monthly equity returns on SPY returns with an intercept. With the model's constant risk-free rate, subtracting that rate from both series leaves the slope unchanged. CAPM uses the annual risk-free rate plus beta times the forecast SPY excess return. Expected alpha is the independent forecast less the CAPM return. The covariance matrix uses monthly sample covariance multiplied by 12 and follows the exact order in `annual_covariance.tickers`.
+The rows are illustrative. Supply a meaningful daily estimation sample with one row per date and at least three matched CAPM return observations. Prices and risk-free rates must use the client's base currency. Ryan's DGS3 series is in USD, so a CAD run needs CAD-converted prices and a CAD risk-free series. The adapter takes the latest dated rate on or before its shared cutoff and uses the dated series in the beta regression. Bond forecasting requires a separate model.
 
-The app consumes `benchmark_expected_return` when it builds the portfolio return target. The wrappers `return_history`, `estimates`, and `annual_covariance` are proposed interfaces for the team's data and optimization adapters. The optimizer can join `estimates` by ticker and copy `forecast_return`, `capm_return`, and `beta` into each applicable `weights` row for Detailed Holdings. Expected alpha informs the optimizer. Its constraints and signed weights determine long, short, or flat positions.
+## Outputs
+
+The adapter annualizes daily arithmetic mean returns and sample covariance by 252. It estimates beta from the daily asset excess return on the daily market excess return, dividing the annual risk-free rate series by 252. CAPM uses the latest annual risk-free rate and the annualized `^GSPC` return. Expected alpha is the separate equity forecast less the CAPM return.
+
+- `benchmark_expected_return` is the annualized SPY total-return forecast Universal uses in its portfolio minimum-return target.
+- `capm_market_expected_return` is the annualized `^GSPC` price-index return used in CAPM, following the notebook.
+- `estimates` is a list of records such as `{"ticker":"AAPL","asset_class":"Equity","forecast_return":0.10,"capm_return":0.09,"beta":1.2,"expected_alpha":0.01}`.
+- `annual_covariance` contains `tickers` and a square matrix of `values` in the same order.
+
+The `estimates` records preserve Universal's holdings field names. The optimizer can join them by ticker and copy `forecast_return`, `capm_return`, and `beta` into its `weights` rows for Detailed Holdings. The optimizer assigns signed weights subject to the portfolio constraints. The team market-data adapter still needs to provide the documented JSON fields.
 
 [Universal integration contracts](https://github.com/ryan15359350604-hue/AI-Portfolio-Manager/blob/main/universal_streamlit/MODEL_CONTRACTS.md)
