@@ -1,4 +1,4 @@
-"""Daily equity return forecasts and CAPM estimates for Universal."""
+"""Equity CAPM, bond yield assumptions, and joint portfolio risk inputs."""
 
 import json
 import math
@@ -21,6 +21,27 @@ def _dated_frame(rows):
 
 def _daily_returns(prices):
     return prices.pct_change(fill_method=None).dropna()
+
+
+def _finite_number(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number.")
+    return float(value)
+
+
+def _bond_ytm(market_data, ticker):
+    value = market_data.get("bond_ytm", {}).get(ticker)
+    rate = _finite_number(value, f"{ticker} annual YTM (decimal)")
+    if rate <= -1:
+        raise ValueError(f"{ticker} annual YTM must be greater than -100%.")
+    return rate
+
+
+def _aligned_prices(prices, tickers):
+    panel = prices.loc[:, list(dict.fromkeys(tickers))].dropna()
+    if len(panel) < 4 or not np.isfinite(panel.to_numpy()).all() or (panel <= 0).any().any():
+        raise ValueError("Supply at least four common dates with finite positive adjusted prices.")
+    return panel
 
 
 def forecast_equities(assets, benchmark, rf, spy):
@@ -100,29 +121,77 @@ def forecast_equities(assets, benchmark, rf, spy):
 
 
 def run(payload: dict) -> dict:
-    """Read serialized daily prices and pass the notebook-shaped inputs to CAPM."""
+    """Estimate equity and bond returns and a covariance matrix for the optimizer."""
     market_data = payload.get("results", {}).get("market_data", {})
     if market_data.get("status") != "ok":
         return {"status": "not_connected", "message": "Run market_data successfully first."}
 
     try:
         currency = payload["client"]["base_currency"]
-        if market_data["currency"] != currency or market_data["risk_free_currency"] != currency:
-            raise ValueError("Adjusted prices and risk-free rates must use the client's base currency.")
+        if market_data["currency"] != currency:
+            raise ValueError("Adjusted prices must use the client's base currency.")
 
         tickers = list(dict.fromkeys(payload["market"]["reviewed_tickers"]))
         if not tickers:
             raise ValueError("Apply at least one reviewed equity ticker.")
         asset_classes = market_data["asset_classes"]
-        unsupported = [ticker for ticker in tickers if asset_classes.get(ticker) != "Equity"]
+        unsupported = [
+            ticker for ticker in tickers if asset_classes.get(ticker) not in {"Equity", "Bond"}
+        ]
         if CAPM_BENCHMARK in tickers or unsupported:
-            raise ValueError("Apply reviewed equities only. The CAPM market index is benchmark data.")
+            raise ValueError("Classify reviewed assets as Equity or Bond; ^GSPC is benchmark data.")
 
+        equities = [ticker for ticker in tickers if asset_classes[ticker] == "Equity"]
+        bonds = [ticker for ticker in tickers if asset_classes[ticker] == "Bond"]
+        bond_yields = {ticker: _bond_ytm(market_data, ticker) for ticker in bonds}
         prices = _dated_frame(market_data["adjusted_close"]).astype(float)
-        rates = _dated_frame(market_data["risk_free_rates"])["rate"].astype(float)
-        result = forecast_equities(
-            prices[tickers], prices[CAPM_BENCHMARK], rates, prices[PORTFOLIO_BENCHMARK]
-        )
+        columns = [*tickers, PORTFOLIO_BENCHMARK]
+        if equities:
+            columns.append(CAPM_BENCHMARK)
+
+        if bonds:
+            prices = _aligned_prices(prices, columns)
+        if equities:
+            if market_data["risk_free_currency"] != currency:
+                raise ValueError("Risk-free rates must use the client's base currency.")
+            rates = _dated_frame(market_data["risk_free_rates"])["rate"].astype(float)
+            result = forecast_equities(
+                prices[equities], prices[CAPM_BENCHMARK], rates, prices[PORTFOLIO_BENCHMARK]
+            )
+        else:
+            spy_return = _daily_returns(prices[PORTFOLIO_BENCHMARK]).mean() * TRADING_DAYS
+            result = {
+                "status": "ok",
+                "return_basis": "annual_nominal_base_currency",
+                "as_of_date": prices.index[-1].date().isoformat(),
+                "benchmark_ticker": PORTFOLIO_BENCHMARK,
+                "benchmark_expected_return": float(spy_return),
+                "estimates": [],
+            }
+
+        if bonds:
+            estimates = {row["ticker"]: row for row in result["estimates"]}
+            for ticker, annual_yield in bond_yields.items():
+                estimates[ticker] = {
+                    "ticker": ticker,
+                    "asset_class": "Bond",
+                    "forecast_return": annual_yield,
+                    "forecast_method": "Supplied YTM with unchanged yields and FX",
+                    "capm_return": None,
+                    "beta": None,
+                    "expected_alpha": None,
+                }
+            result["estimates"] = [estimates[ticker] for ticker in tickers]
+            covariance = _daily_returns(prices[tickers]).cov() * TRADING_DAYS
+            result["annual_covariance"] = {
+                "tickers": tickers,
+                "values": covariance.to_numpy().tolist(),
+            }
+            result["forecast_method"] = (
+                "Equity historical daily mean annualized by 252; bond YTM with unchanged yields and FX"
+                if equities else "Bond YTM with unchanged yields and FX"
+            )
+
         result["currency"] = currency
         json.dumps(result, allow_nan=False)
         return result
